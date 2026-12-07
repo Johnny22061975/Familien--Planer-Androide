@@ -51,6 +51,8 @@ class FpMsgService : FirebaseMessagingService() {
         val tag = d["tag"] ?: ("fp_" + System.currentTimeMillis())
         // Für die Prüfung in der App: wann zuletzt etwas angekommen ist
         try { getSharedPreferences("fp", Context.MODE_PRIVATE).edit().putString("rx_last", JSONObject().put("t", System.currentTimeMillis()).put("kind", kind).put("title", title.take(60)).toString()).apply() } catch (e: Exception) { }
+        // Neue oder geänderte Termine: Wecker im Hintergrund nachladen, ohne dass die App offen sein muss
+        if (kind != "locon" && kind != "locoff") AlPull.start(this)
         // Wecker: klingelt hier auf dem Handy. Kennt das Handy ihn schon (selbst gestellt), ist die Meldung vom Server überflüssig.
         if (kind == "alarm") {
             if (FpAlarm.known(this, tag)) return
