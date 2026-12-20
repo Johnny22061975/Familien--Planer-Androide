@@ -44,13 +44,17 @@ class LocService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Von einem Administrator ausgeschaltet: beenden, ohne etwas zu schreiben
-        if (i?.action == ACT_HALT) { halt(); return START_NOT_STICKY }
+        // Von einem Administrator ausgeschaltet: in Bereitschaft gehen (oder beenden), ohne etwas zu schreiben
+        if (i?.action == ACT_HALT) { if (ready(this) && running) standbyMode() else halt(); return START_NOT_STICKY }
+        // Läuft schon in Bereitschaft: nur aufwecken, nichts neu starten
+        if (running && standby && i?.action != ACT_READY && i?.action != ACT_SHOW) { activate(); return START_STICKY }
+        if (running && i?.action == ACT_READY) return START_STICKY
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel("fp_loc", "Standort teilen", NotificationManager.IMPORTANCE_LOW))
         }
-        val n = note("Dein Standort wird mit der Familie geteilt")
+        val goReady = i?.action == ACT_READY
+        val n = note(if (goReady) READY_TXT else "Dein Standort wird mit der Familie geteilt")
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) else startForeground(7, n)
         } catch (e: Exception) {
@@ -58,7 +62,10 @@ class LocService : Service() {
             if (i?.action == ACT_REMOTE) tapHint()
             stopSelf(); return START_NOT_STICKY
         }
-        running = true
+        running = true; inst = this
+        if (goReady) { standby = true; pollLater(); return START_STICKY }
+        if (i?.action == ACT_SHOW && standby) return START_STICKY
+        standby = false
         if (lastChk == 0L) lastChk = System.currentTimeMillis() // erste Prüfung nach einer Minute
         if (i?.action != ACT_SHOW || lm == null) startUpdates()
         return START_STICKY
@@ -90,9 +97,33 @@ class LocService : Service() {
         } catch (e: Exception) { }
     }
 
-    private fun halt() {
+    // ---- Bereitschaft: der Dienst läuft weiter, aber ohne GPS (fast kein Akku). ----
+    // So muss Android nichts aus dem Hintergrund neu starten, wenn die Familie nachschaut.
+    private val hnd = android.os.Handler(Looper.getMainLooper())
+    private val poll = Runnable {
+        if (running && standby) Thread {
+            val on = try { stillOn() } catch (e: Exception) { null }
+            hnd.post { if (on == true && running && standby) activate() else pollLater() }
+        }.start()
+    }
+    private fun pollLater() { hnd.removeCallbacks(poll); hnd.postDelayed(poll, 180000L) }
+    fun activate() {
+        hnd.removeCallbacks(poll)
+        standby = false; lastSent = 0L; lastChk = System.currentTimeMillis()
+        status("Dein Standort wird mit der Familie geteilt")
+        startUpdates()
+    }
+    fun standbyMode() {
         try { lm?.removeUpdates(listener) } catch (e: Exception) {}
-        cb = null; running = false
+        standby = true
+        status(READY_TXT)
+        pollLater()
+    }
+
+    private fun halt() {
+        hnd.removeCallbacks(poll)
+        try { lm?.removeUpdates(listener) } catch (e: Exception) {}
+        cb = null; running = false; standby = false; inst = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -140,7 +171,7 @@ class LocService : Service() {
             try {
                 var off = false
                 if (now - lastChk > 60000L) { lastChk = now; off = stillOn() == false }
-                if (off) { android.os.Handler(Looper.getMainLooper()).post { halt() }; throw StopEx() }
+                if (off) { android.os.Handler(Looper.getMainLooper()).post { if (ready(this)) standbyMode() else halt() }; throw StopEx() }
                 val ok = send(lat, lon, acc, now)
                 val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date())
                 status(if (ok) "Zuletzt gesendet um $t" else "Nicht gesendet: App einmal öffnen")
@@ -236,7 +267,8 @@ class LocService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        hnd.removeCallbacks(poll)
+        running = false; standby = false; inst = null
         try { lm?.removeUpdates(listener) } catch (e: Exception) {}
         super.onDestroy()
     }
@@ -244,6 +276,19 @@ class LocService : Service() {
     companion object {
         @Volatile var cb: ((Location) -> Unit)? = null
         @Volatile var running = false
+        @Volatile var standby = false
+        @Volatile var inst: LocService? = null
+        const val ACT_READY = "de.familienplaner.app.LOC_READY"
+        const val READY_TXT = "Bereit: Standort wird nur geteilt, wenn die Familie nachschaut"
+        // Bereitschaft ist eingeschaltet, solange man sie nicht selbst ausschaltet
+        fun ready(c: android.content.Context): Boolean = c.getSharedPreferences("fp", android.content.Context.MODE_PRIVATE).getBoolean("loc_ready", true)
+        // In Bereitschaft starten (nur aus der offenen App oder nach dem Neustart des Handys)
+        fun startReady(c: android.content.Context) {
+            if (running || !ready(c)) return
+            if (androidx.core.content.ContextCompat.checkSelfPermission(c, android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+            if (c.getSharedPreferences("fp", android.content.Context.MODE_PRIVATE).getString("loc_auth", null) == null) return
+            try { androidx.core.content.ContextCompat.startForegroundService(c, Intent(c, LocService::class.java).setAction(ACT_READY)) } catch (e: Exception) { }
+        }
         const val ACT_REMOTE = "de.familienplaner.app.LOC_REMOTE"
         const val ACT_HALT = "de.familienplaner.app.LOC_HALT"
         const val ORIGIN = "https://johnny22061975.github.io/"

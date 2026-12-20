@@ -60,11 +60,16 @@ class FpMsgService : FirebaseMessagingService() {
             return
         }
         // Ein Administrator hat das Teilen des Standorts ein- oder ausgeschaltet
-        if (kind == "locon" && !LocService.running) {
-            try { androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, LocService::class.java).setAction(LocService.ACT_REMOTE)) } catch (e: Exception) { }
+        if (kind == "locon") {
+            val s = LocService.inst
+            // Läuft in Bereitschaft: einfach aufwecken, Android muss nichts neu starten
+            if (LocService.running && s != null) { if (LocService.standby) android.os.Handler(android.os.Looper.getMainLooper()).post { s.activate() } }
+            else try { androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, LocService::class.java).setAction(LocService.ACT_REMOTE)) } catch (e: Exception) { }
         }
         if (kind == "locoff" && LocService.running) {
-            try { startService(Intent(this, LocService::class.java).setAction(LocService.ACT_HALT)) } catch (e: Exception) { }
+            val s = LocService.inst
+            if (s != null && LocService.ready(this)) android.os.Handler(android.os.Looper.getMainLooper()).post { s.standbyMode() }
+            else try { startService(Intent(this, LocService::class.java).setAction(LocService.ACT_HALT)) } catch (e: Exception) { }
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val ch = if (kind == "chat") "fp_chat" else "fp_rem"

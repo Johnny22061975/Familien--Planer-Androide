@@ -129,6 +129,11 @@ class MainActivity : ComponentActivity() {
         fun isNative(): Boolean = true
         @JavascriptInterface
         fun setLocShare(on: Boolean) { runOnUiThread { setLocShareUi(on) } }
+        // Bereitschaft im Hintergrund ein/aus (Standard: ein)
+        @JavascriptInterface
+        fun setLocReady(on: Boolean) { getSharedPreferences("fp", Context.MODE_PRIVATE).edit().putBoolean("loc_ready", on).apply(); runOnUiThread { if (on) LocService.startReady(this@MainActivity) else if (LocService.running && LocService.standby) { try { stopService(Intent(this@MainActivity, LocService::class.java)) } catch (e: Exception) { }; LocService.running = false; LocService.standby = false } } }
+        @JavascriptInterface
+        fun locReady(): Boolean = LocService.ready(this@MainActivity)
         // Anmeldedaten für das Senden im Hintergrund (Firebase-Konfiguration, Anmelde-Token, Name)
         @JavascriptInterface
         fun setLocAuth(json: String) {
@@ -386,6 +391,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setLocShareUi(on: Boolean) {
+        val s = LocService.inst
+        // Bereitschaft: der Dienst bleibt an, schaltet nur GPS ein oder aus
+        if (on && LocService.running && LocService.standby && s != null) {
+            LocService.cb = { l -> val js = "window.fpNativeLoc&&window.fpNativeLoc(" + l.latitude + "," + l.longitude + "," + Math.round(l.accuracy) + ")"; runOnUiThread { try { web.evaluateJavascript(js, null) } catch (e: Exception) { } } }
+            s.activate(); return
+        }
+        if (!on && LocService.ready(this)) {
+            LocService.cb = null
+            if (LocService.running && s != null) { if (!LocService.standby) s.standbyMode() } else LocService.startReady(this)
+            return
+        }
         if (on == LocService.running && (!on || LocService.cb != null)) return
         val i = Intent(this, LocService::class.java)
         if (on) {
@@ -430,6 +446,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Standort-Bereitschaft sicherstellen (startet nur, solange die App vorne ist; das erlaubt Android)
+        try { LocService.startReady(this) } catch (e: Exception) { }
         // zurück aus den Android-Einstellungen: Wecker-Anzeige auffrischen
         try { if (pageReady) web.evaluateJavascript("window.fpAlarmCfg&&window.fpAlarmCfg()", null) } catch (e: Exception) { }
     }

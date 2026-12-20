@@ -154,7 +154,10 @@ class AlarmReceiver : BroadcastReceiver() {
             val snz = i.getBooleanExtra("snz", false)
             if (!snz && FpAlarm.fired(c, k)) return
             FpAlarm.ring(c, k, i.getStringExtra("t") ?: "Wecker", i.getStringExtra("b") ?: "", i.getStringExtra("c") ?: FpAlarm.catOf(k), snz)
-        } else FpAlarm.schedule(c) // nach Neustart oder Update wieder anmelden
+        } else {
+            FpAlarm.schedule(c) // nach Neustart oder Update wieder anmelden
+            if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) try { LocService.startReady(c) } catch (e: Exception) { }
+        }
     }
 }
 
